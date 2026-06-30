@@ -1,7 +1,6 @@
 {
-  "/page": "app/page.js",
-  "/api/[[...path]]/route": "app/api/[[...path]]/route.js",
+  "/trade/page": "app/trade/page.js",
   "/login/page": "app/login/page.js",
-  "/manifest.webmanifest/route": "app/manifest.webmanifest/route.js",
-  "/admin/page": "app/admin/page.js"
+  "/admin/page": "app/admin/page.js",
+  "/api/[[...path]]/route": "app/api/[[...path]]/route.js"
 }

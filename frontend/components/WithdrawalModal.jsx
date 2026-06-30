@@ -4,13 +4,22 @@ import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { X, Loader2, CheckCircle2, AlertTriangle, Wallet, ShieldCheck } from 'lucide-react';
+import { X, Loader2, CheckCircle2, AlertTriangle, Wallet, ShieldCheck, CreditCard } from 'lucide-react';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 
-// Withdrawal channel mirrors deposits: Binance only. The user supplies the
-// Binance ID + recipient name where they want funds sent. Admin reviews and
-// pays out manually.
+// Default withdrawal channel — used as a fallback when admin has not yet
+// configured any payment methods so users can still transact.
+const DEFAULT_METHOD = {
+  id: 'default-binance',
+  name: 'Binance Pay',
+  identifier: '',
+  recipient: '',
+  instructions: 'Funds will be sent to the Binance ID you provide. Verify the recipient name on your Binance account before submitting.',
+  type: 'both',
+  enabled: true,
+};
+
 export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onSuccess }) {
   const [binanceId, setBinanceId] = useState('');
   const [recipient, setRecipient] = useState('');
@@ -18,6 +27,8 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [minAmount, setMinAmount] = useState(10);
+  const [methods, setMethods] = useState([DEFAULT_METHOD]);
+  const [selectedId, setSelectedId] = useState(DEFAULT_METHOD.id);
 
   // Pull global min withdrawal from public settings
   useEffect(() => {
@@ -26,8 +37,22 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
       const m = Number(r?.settings?.minWithdrawal);
       if (m > 0) setMinAmount(m);
     }).catch(() => {});
+    api.paymentMethods('withdrawal').then(r => {
+      const list = Array.isArray(r?.methods) ? r.methods.filter(x => x?.enabled !== false) : [];
+      if (list.length > 0) {
+        setMethods(list);
+        setSelectedId(list[0].id);
+      } else {
+        setMethods([DEFAULT_METHOD]);
+        setSelectedId(DEFAULT_METHOD.id);
+      }
+    }).catch(() => {
+      setMethods([DEFAULT_METHOD]);
+      setSelectedId(DEFAULT_METHOD.id);
+    });
   }, [open]);
 
+  const selected = methods.find(m => m.id === selectedId) || methods[0] || DEFAULT_METHOD;
   const liveBal = user?.liveBalance || 0;
 
   const reset = () => { setBinanceId(''); setRecipient(''); setAmount(''); setDone(false); };
@@ -35,7 +60,7 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
 
   const submit = async () => {
     const amt = Number(amount);
-    if (!binanceId.trim() || binanceId.trim().length < 4) { toast.error('Binance ID is required'); return; }
+    if (!binanceId.trim() || binanceId.trim().length < 4) { toast.error('Account ID is required'); return; }
     if (!recipient.trim()) { toast.error('Recipient name is required'); return; }
     if (!(amt >= minAmount)) { toast.error(`Minimum withdrawal is $${minAmount}`); return; }
     if (amt > liveBal) { toast.error(`Insufficient live balance (max $${liveBal.toFixed(2)})`); return; }
@@ -43,9 +68,11 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
     try {
       const r = await api.createWithdrawal({
         amount: amt,
-        method: 'binance',
+        method: (selected?.name || 'binance').toLowerCase(),
         methodData: {
-          binance_id: binanceId.trim(),
+          method_id: selected?.id,
+          method_name: selected?.name,
+          user_account_id: binanceId.trim(),
           recipient: recipient.trim(),
         },
       });
@@ -63,7 +90,7 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) handleClose(); }}>
       <DialogContent className="max-w-lg w-[96vw] sm:w-full bg-[#0a0d12] border-white/10 p-0 overflow-hidden max-h-[94vh] flex flex-col">
-        <DialogTitle className="sr-only">Withdraw via Binance</DialogTitle>
+        <DialogTitle className="sr-only">Withdraw</DialogTitle>
 
         <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-white/5 shrink-0">
           <div className="flex items-center gap-3">
@@ -71,7 +98,7 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
               <Wallet className="w-4 h-4 text-[#E53935]" />
             </div>
             <div>
-              <h2 className="text-base sm:text-lg font-bold">Withdraw · Binance</h2>
+              <h2 className="text-base sm:text-lg font-bold">Withdraw · {selected?.name || 'Manual'}</h2>
               <div className="text-[10px] text-white/50">Manual payout · approved by admin</div>
             </div>
           </div>
@@ -91,6 +118,39 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
           </div>
         ) : (
           <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
+            {/* Method picker (only shown when admin configured >1) */}
+            {methods.length > 1 && (
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 font-bold mb-1.5 flex items-center gap-1">
+                  <CreditCard className="w-3 h-3" /> Choose payout method
+                </div>
+                <div className="grid grid-cols-2 gap-2" data-testid="withdraw-method-picker">
+                  {methods.map(m => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedId(m.id)}
+                      data-testid={`withdraw-method-${m.id}`}
+                      className={`px-3 py-2 rounded-lg text-xs font-bold border text-left transition ${
+                        selectedId === m.id
+                          ? 'border-[#22D3EE] bg-[#22D3EE]/10 text-white'
+                          : 'border-white/10 bg-[#11161e] text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {m.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {selected?.instructions && (
+              <div className="flex items-start gap-2 text-[11px] text-white/60 bg-[#0c1015] border border-white/5 rounded-md px-3 py-2 whitespace-pre-wrap">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#00b97a] shrink-0 mt-0.5" />
+                <span>{selected.instructions}</span>
+              </div>
+            )}
+
             {/* Live balance summary */}
             <div className="bg-gradient-to-br from-[#22D3EE]/10 to-transparent border border-[#22D3EE]/30 rounded-xl p-4 flex items-center justify-between">
               <div>
@@ -100,11 +160,11 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
               <ShieldCheck className="w-7 h-7 text-[#22D3EE]" />
             </div>
 
-            {/* Binance ID */}
+            {/* Account ID */}
             <div>
               <div className="flex items-center gap-2 mb-2">
                 <div className="w-6 h-6 rounded-full bg-[#f0b90b] text-black text-xs font-bold flex items-center justify-center">1</div>
-                <div className="text-sm font-bold">Your Binance ID</div>
+                <div className="text-sm font-bold">Your {selected?.name || 'account'} ID</div>
               </div>
               <Input
                 value={binanceId}
@@ -112,7 +172,7 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
                 placeholder="e.g. 123456789"
                 className="bg-[#11161e] border-white/10 h-10 text-sm font-mono"
               />
-              <div className="text-[10px] text-white/40 mt-1">Funds will be sent to this Binance ID.</div>
+              <div className="text-[10px] text-white/40 mt-1">Funds will be sent to this account.</div>
             </div>
 
             {/* Recipient name */}
@@ -124,7 +184,7 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
               <Input
                 value={recipient}
                 onChange={(e) => setRecipient(e.target.value)}
-                placeholder="Full name registered on Binance"
+                placeholder="Full name registered on the account"
                 className="bg-[#11161e] border-white/10 h-10 text-sm"
               />
             </div>

@@ -56,3 +56,34 @@ Use the ORIGINAL NeoTrade frontend source files (not a recreation) for the publi
 - Installed deps as-pinned: `yarn install` for frontend (no upgrades), `pip install -r requirements.txt` for backend.
 - Environment configured per user instruction: fresh strong `JWT_SECRET`; `RESEND_API_KEY` & `FINNHUB_API_KEY` left blank (built-in OTC/live feed fallback active); `EMAIL_FROM=noreply@neotrade.live`, `EMAIL_REPLY_TO=support@neotrade.live`; `APP_BRAND_URL` / `NEXT_PUBLIC_APP_URL` set to the current preview URL; MongoDB uses platform-protected `MONGO_URL` / `DB_NAME`.
 - Services verified: `frontend` (next dev on :3000) and `backend` (uvicorn proxy on :8001) both RUNNING under supervisor; landing page renders the original NEOTRADE UI (hex-N logo, tricolor wordmark, live price ticker), `/api/assets` returns live OTC + market quotes, `/api/auth/login` issues JWTs for both seeded accounts (`admin@neotrade.live`, `masteruser@neotrade.live`, password `password`).
+
+---
+
+## Admin Enhancements — Payment Methods + Markets Toggle (2026-06-30)
+
+### Payment Methods (admin → new "Payment Methods" tab, between Markets and Deposits)
+- Full CRUD UI: Add / Edit / Delete + per-card Enable/Disable switch.
+- Fields per method: `name`, `identifier` (Binance ID / wallet address / IBAN), `recipient`, `instructions` (free text), `type` (`deposit` | `withdrawal` | `both`), `enabled`.
+- Stored as `settings.paymentMethods[]` in the existing `settings` collection (no schema migrations).
+- Public endpoint: `GET /api/payment-methods?kind=deposit|withdrawal` returns only enabled, type-matching entries.
+- `DepositModal.jsx` + `WithdrawalModal.jsx` now show a method picker when ≥1 method is configured; otherwise they fall back to the original hard-coded Binance defaults so users can keep transacting on day 1.
+
+### Markets on/off toggle (admin → Markets)
+- Added two new columns to the Markets table: **STATUS** badge (`LIVE` / `DISABLED`) and **VISIBLE TO USERS** Switch.
+- Toggling a row writes the symbol into `settings.disabledAssets[]` (string array).
+- `GET /api/assets` filters out disabled symbols for non-admins.
+- `GET /api/assets?all=1` returns the full list (admin view).
+- Trade-placement guard: `POST /api/trades` rejects disabled assets for non-admins with `{"error":"This market is currently unavailable"}` (defensive — stale clients can't bypass the UI hide).
+
+### Verified end-to-end (curl)
+- 42 markets total → disable XAUUSD + EURUSD_LIVE → user `/api/assets` = 40 (both hidden), admin `?all=1` = 42. User trade on `XAUUSD` rejected, trade on `USDPHP` succeeds. Re-enable → back to 42.
+- POST 3 payment methods (Binance/USDT/Bank) → `/payment-methods` lists all 3 (admin) → `?kind=deposit` returns 2 (Binance + USDT) → `?kind=withdrawal` returns 1 (Binance, Bank disabled).
+- Deposit modal verified visually: picker shows Binance Pay + USDT TRC-20, instructions text renders, identifier/recipient copy-rows render.
+
+### Files touched (additive only)
+- `app/admin/page.js` (new `PaymentMethodsView`, new `MarketsView` toggle column, new nav item)
+- `app/api/[[...path]]/route.js` (extended `admin/settings PUT`, filtered `/assets`, new `/payment-methods`, trade guard)
+- `components/DepositModal.jsx` + `components/WithdrawalModal.jsx` (method picker + graceful fallback)
+- `lib/api.js` (`assetsAll`, `paymentMethods` helpers)
+
+Nothing else in the trading engine, OTC feed, candles, wallet, auth, admin dashboard, public website, or branding was changed.

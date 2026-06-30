@@ -373,7 +373,34 @@ async function handler(req, { params }) {
     // ----- MARKET DATA -----
     if (route === 'assets' && method === 'GET') {
       const payout = await getGlobalPayout();
-      return json({ assets: getAssets().map(a => ({ ...a, payout })) });
+      // Filter out admin-disabled assets for non-admins. Admins always see
+      // the full list (so they can re-enable disabled symbols).
+      const url = new URL(req.url);
+      const includeAll = url.searchParams.get('all') === '1';
+      let disabled = [];
+      if (!includeAll) {
+        try {
+          const s = await db.collection('settings').findOne({ id: 'global' });
+          disabled = Array.isArray(s?.disabledAssets) ? s.disabledAssets : [];
+        } catch {}
+      }
+      const assets = getAssets()
+        .filter(a => includeAll || !disabled.includes(a.symbol))
+        .map(a => ({ ...a, payout }));
+      return json({ assets });
+    }
+
+    // ----- PAYMENT METHODS (public) -----
+    // Returns only enabled methods. Used by the deposit / withdrawal modals.
+    if (route === 'payment-methods' && method === 'GET') {
+      const url = new URL(req.url);
+      const kind = url.searchParams.get('kind'); // 'deposit' | 'withdrawal' | null
+      const s = await db.collection('settings').findOne({ id: 'global' });
+      const all = Array.isArray(s?.paymentMethods) ? s.paymentMethods : [];
+      const list = all
+        .filter(m => m && m.enabled !== false)
+        .filter(m => !kind || m.type === kind || m.type === 'both' || !m.type);
+      return json({ methods: list });
     }
 
     if (segments[0] === 'price' && segments[1] && method === 'GET') {
@@ -458,6 +485,18 @@ async function handler(req, { params }) {
       const dur = Math.max(5, Math.min(3600, parseInt(durationSec || 60)));
       const a = getAsset(asset);
       if (!a) return json({ error: 'bad asset' }, 400);
+
+      // Reject trades on admin-disabled assets (defensive — UI already hides
+      // them, but a stale client could still submit).
+      if (u.role !== 'admin') {
+        try {
+          const s = await db.collection('settings').findOne({ id: 'global' });
+          const disabled = Array.isArray(s?.disabledAssets) ? s.disabledAssets : [];
+          if (disabled.includes(asset)) {
+            return json({ error: 'This market is currently unavailable' }, 400);
+          }
+        } catch {}
+      }
 
       const account = u.activeAccount || 'demo';
       const balField = account === 'demo' ? 'demoBalance' : 'liveBalance';
@@ -644,6 +683,29 @@ async function handler(req, { params }) {
         if (body.tradePattern !== undefined) update.tradePattern = String(body.tradePattern || '').toUpperCase().slice(0, 32);
         if (body.minDeposit !== undefined) update.minDeposit = Math.max(1, Number(body.minDeposit) || 10);
         if (body.minWithdrawal !== undefined) update.minWithdrawal = Math.max(1, Number(body.minWithdrawal) || 10);
+
+        // --- Markets: admin-disabled symbols (string[]) ---
+        if (body.disabledAssets !== undefined) {
+          const arr = Array.isArray(body.disabledAssets) ? body.disabledAssets : [];
+          update.disabledAssets = arr
+            .map(s => String(s || '').toUpperCase().slice(0, 32))
+            .filter(Boolean)
+            .slice(0, 500);
+        }
+
+        // --- Payment methods (CRUD'd as a single array from admin) ---
+        if (body.paymentMethods !== undefined) {
+          const raw = Array.isArray(body.paymentMethods) ? body.paymentMethods : [];
+          update.paymentMethods = raw.slice(0, 50).map(m => ({
+            id: String(m?.id || uuidv4()).slice(0, 64),
+            name: String(m?.name || '').trim().slice(0, 80),
+            identifier: String(m?.identifier || '').trim().slice(0, 200),
+            recipient: String(m?.recipient || '').trim().slice(0, 120),
+            instructions: String(m?.instructions || '').trim().slice(0, 1000),
+            type: ['deposit', 'withdrawal', 'both'].includes(m?.type) ? m.type : 'both',
+            enabled: m?.enabled !== false,
+          })).filter(m => m.name);
+        }
         update.updatedAt = new Date();
 
         // If the trade pattern was changed, reset every user's per-user

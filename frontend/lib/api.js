@@ -81,6 +81,8 @@ export const api = {
   savePrefs: (prefs) =>
     request('/auth/prefs', { method: 'PUT', body: JSON.stringify(prefs) }),
   assets: () => request('/assets'),
+  assetsAll: () => request('/assets?all=1'),
+  paymentMethods: (kind) => request(`/payment-methods${kind ? `?kind=${kind}` : ''}`),
   price: (sym) => request(`/price/${sym}`),
   candles: (sym, interval = 5) => request(`/candles/${sym}?interval=${interval}`),
   placeTrade: (payload) => request('/trades', { method: 'POST', body: JSON.stringify(payload) }),

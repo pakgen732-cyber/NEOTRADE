@@ -1197,6 +1197,9 @@ body{
 .max-h-\[60vh\]{
   max-height: 60vh;
 }
+.max-h-\[92vh\]{
+  max-height: 92vh;
+}
 .max-h-\[94vh\]{
   max-height: 94vh;
 }
@@ -2550,6 +2553,9 @@ body{
 }
 .pr-2\.5{
   padding-right: 0.625rem;
+}
+.pr-4{
+  padding-right: 1rem;
 }
 .pr-6{
   padding-right: 1.5rem;
@@ -4383,6 +4389,10 @@ html, body {
 
   .sm\:flex-col{
     flex-direction: column;
+  }
+
+  .sm\:items-center{
+    align-items: center;
   }
 
   .sm\:justify-end{

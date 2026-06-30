@@ -4,15 +4,21 @@ import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { X, Loader2, CheckCircle2, Copy, Upload, Wallet, ShieldCheck, AlertCircle } from 'lucide-react';
+import { X, Loader2, CheckCircle2, Copy, Upload, Wallet, ShieldCheck, AlertCircle, CreditCard } from 'lucide-react';
 import { api } from '@/lib/api';
 import { toast } from 'sonner';
 
-// Single deposit channel: manual transfer via Binance.
-// User sends crypto to our Binance ID, then fills out the form with their
-// transaction hash + screenshot proof, which goes to admin for approval.
-const BINANCE_PAY_ID = '1116347904';
-const BINANCE_NAME = 'NEOTRADE';
+// Default deposit channel — used as a fallback when admin has not yet
+// configured any payment methods so users can still transact.
+const DEFAULT_METHOD = {
+  id: 'default-binance',
+  name: 'Binance Pay',
+  identifier: '1116347904',
+  recipient: 'NEOTRADE',
+  instructions: 'Use Binance Pay or any Binance internal transfer. Verify the recipient name before sending.',
+  type: 'both',
+  enabled: true,
+};
 const MAX_SCREENSHOT_BYTES = 1024 * 1024; // 1 MB
 
 export default function DepositModal({ open, onClose, onSuccess }) {
@@ -22,6 +28,8 @@ export default function DepositModal({ open, onClose, onSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [minAmount, setMinAmount] = useState(10);
+  const [methods, setMethods] = useState([DEFAULT_METHOD]);
+  const [selectedId, setSelectedId] = useState(DEFAULT_METHOD.id);
 
   useEffect(() => {
     if (!open) return;
@@ -29,7 +37,22 @@ export default function DepositModal({ open, onClose, onSuccess }) {
       const m = Number(r?.settings?.minDeposit);
       if (m > 0) setMinAmount(m);
     }).catch(() => {});
+    api.paymentMethods('deposit').then(r => {
+      const list = Array.isArray(r?.methods) ? r.methods.filter(x => x?.enabled !== false) : [];
+      if (list.length > 0) {
+        setMethods(list);
+        setSelectedId(list[0].id);
+      } else {
+        setMethods([DEFAULT_METHOD]);
+        setSelectedId(DEFAULT_METHOD.id);
+      }
+    }).catch(() => {
+      setMethods([DEFAULT_METHOD]);
+      setSelectedId(DEFAULT_METHOD.id);
+    });
   }, [open]);
+
+  const selected = methods.find(m => m.id === selectedId) || methods[0] || DEFAULT_METHOD;
 
   const reset = () => {
     setAmount(''); setTxHash(''); setScreenshot(null); setDone(false);
@@ -65,10 +88,12 @@ export default function DepositModal({ open, onClose, onSuccess }) {
     try {
       await api.createDeposit({
         amount: amt,
-        method: 'binance',
+        method: (selected?.name || 'binance').toLowerCase(),
         methodData: {
-          binance_id: BINANCE_PAY_ID,
-          recipient: BINANCE_NAME,
+          method_id: selected?.id,
+          method_name: selected?.name,
+          identifier: selected?.identifier,
+          recipient: selected?.recipient,
           tx_hash: txHash.trim(),
           screenshot: screenshot.dataUrl,
         },
@@ -86,7 +111,7 @@ export default function DepositModal({ open, onClose, onSuccess }) {
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) handleClose(); }}>
       <DialogContent className="max-w-lg w-[96vw] sm:w-full bg-[#0a0d12] border-white/10 p-0 overflow-hidden max-h-[94vh] flex flex-col">
-        <DialogTitle className="sr-only">Deposit via Binance</DialogTitle>
+        <DialogTitle className="sr-only">Deposit</DialogTitle>
 
         {/* Header */}
         <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-white/5 shrink-0">
@@ -95,7 +120,7 @@ export default function DepositModal({ open, onClose, onSuccess }) {
               <Wallet className="w-4 h-4 text-[#f0b90b]" />
             </div>
             <div>
-              <h2 className="text-base sm:text-lg font-bold">Deposit · Binance</h2>
+              <h2 className="text-base sm:text-lg font-bold">Deposit · {selected?.name || 'Manual'}</h2>
               <div className="text-[10px] text-white/50">Manual transfer · approved by admin</div>
             </div>
           </div>
@@ -115,20 +140,48 @@ export default function DepositModal({ open, onClose, onSuccess }) {
           </div>
         ) : (
           <div className="overflow-y-auto p-4 sm:p-5 space-y-4">
+            {/* Method picker (only shown when admin configured >1) */}
+            {methods.length > 1 && (
+              <div>
+                <div className="text-[10px] uppercase tracking-wider text-white/50 font-bold mb-1.5 flex items-center gap-1">
+                  <CreditCard className="w-3 h-3" /> Choose payment method
+                </div>
+                <div className="grid grid-cols-2 gap-2" data-testid="deposit-method-picker">
+                  {methods.map(m => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSelectedId(m.id)}
+                      data-testid={`deposit-method-${m.id}`}
+                      className={`px-3 py-2 rounded-lg text-xs font-bold border text-left transition ${
+                        selectedId === m.id
+                          ? 'border-[#22D3EE] bg-[#22D3EE]/10 text-white'
+                          : 'border-white/10 bg-[#11161e] text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {m.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Step 1: payment instructions */}
             <div className="bg-gradient-to-br from-[#f0b90b]/10 to-transparent border border-[#f0b90b]/30 rounded-xl p-4">
               <div className="flex items-center gap-2 mb-3">
                 <div className="w-6 h-6 rounded-full bg-[#f0b90b] text-black text-xs font-bold flex items-center justify-center">1</div>
-                <div className="text-sm font-bold">Send your payment via Binance</div>
+                <div className="text-sm font-bold">Send your payment via {selected?.name}</div>
               </div>
               <div className="space-y-2">
-                <CopyRow label="Binance ID" value={BINANCE_PAY_ID} onCopy={copy} mono />
-                <CopyRow label="Recipient name" value={BINANCE_NAME} onCopy={copy} />
+                {selected?.identifier && <CopyRow label="Identifier" value={selected.identifier} onCopy={copy} mono />}
+                {selected?.recipient && <CopyRow label="Recipient name" value={selected.recipient} onCopy={copy} />}
               </div>
-              <div className="mt-3 flex items-start gap-2 text-[11px] text-white/50">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#00b97a] shrink-0 mt-0.5" />
-                <span>Use Binance Pay or any Binance internal transfer. Verify the recipient name <span className="text-white font-bold">NEOTRADE</span> before sending.</span>
-              </div>
+              {selected?.instructions && (
+                <div className="mt-3 flex items-start gap-2 text-[11px] text-white/60 bg-[#0c1015] border border-white/5 rounded-md px-3 py-2 whitespace-pre-wrap">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#00b97a] shrink-0 mt-0.5" />
+                  <span>{selected.instructions}</span>
+                </div>
+              )}
             </div>
 
             {/* Step 2: amount */}
@@ -165,10 +218,10 @@ export default function DepositModal({ open, onClose, onSuccess }) {
               <Input
                 value={txHash}
                 onChange={(e) => setTxHash(e.target.value)}
-                placeholder="Paste your Binance Pay transaction ID or hash"
+                placeholder="Paste your transaction ID or hash"
                 className="bg-[#11161e] border-white/10 h-10 text-xs font-mono"
               />
-              <div className="text-[10px] text-white/40 mt-1">Find this in your Binance app under Pay → Transactions.</div>
+              <div className="text-[10px] text-white/40 mt-1">Find this in your payment app under Transactions.</div>
             </div>
 
             {/* Step 4: screenshot */}

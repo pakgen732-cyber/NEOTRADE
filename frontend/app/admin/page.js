@@ -7,7 +7,8 @@ import {
   LogOut, Zap, BarChart3, Wallet, ArrowDownToLine, Megaphone, MessageSquare,
   LayoutDashboard, Globe, Shield, ChevronDown, ChevronRight, Bell, Cpu,
   TrendingDown as Down, TrendingUp as Up, Power, Rocket, GaugeCircle,
-  LifeBuoy, Send, ArrowLeft, Loader2, Lock, Unlock, Inbox, Clock
+  LifeBuoy, Send, ArrowLeft, Loader2, Lock, Unlock, Inbox, Clock,
+  CreditCard, Plus, Pencil, Trash2, Copy
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
@@ -22,6 +23,7 @@ const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'users',     label: 'Users',     icon: Users },
   { id: 'markets',   label: 'Markets',   icon: Globe },
+  { id: 'payments',  label: 'Payment Methods', icon: CreditCard },
   { id: 'deposits',  label: 'Deposits',  icon: Wallet },
   { id: 'withdrawals', label: 'Withdrawals', icon: ArrowDownToLine },
   { id: 'trades',    label: 'Trades',    icon: Activity },
@@ -248,7 +250,8 @@ export default function AdminPanel() {
           {view === 'trades' && (
             <TradesView openTrades={openTrades} closedTrades={closedTrades} onForce={force} />
           )}
-          {view === 'markets' && <MarketsView />}
+          {view === 'markets' && <MarketsView settings={settings} saveSettings={saveSettings} />}
+          {view === 'payments' && <PaymentMethodsView settings={settings} saveSettings={saveSettings} />}
           {view === 'announcements' && <AnnouncementsView />}
           {view === 'support' && <SupportView onRefreshCount={refresh} />}
         </div>
@@ -623,43 +626,400 @@ function PlaceholderView({ title, desc }) {
   );
 }
 
-function MarketsView() {
+function MarketsView({ settings, saveSettings }) {
   const [assets, setAssets] = useState([]);
+  const [pending, setPending] = useState(null); // symbol currently being toggled
+  const disabledList = Array.isArray(settings?.disabledAssets) ? settings.disabledAssets : [];
+  const disabledSet = useMemo(() => new Set(disabledList), [disabledList.join('|')]);
+
   useEffect(() => {
     let stop = false;
     const tick = async () => {
-      try { const r = await api.assets(); if (!stop) setAssets(r.assets || []); } catch {}
+      try {
+        // Admin sees full list (including disabled) via ?all=1
+        const r = await api.assetsAll();
+        if (!stop) setAssets(r.assets || []);
+      } catch {}
     };
     tick();
     const id = setInterval(tick, 4000);
     return () => { stop = true; clearInterval(id); };
   }, []);
+
+  const toggleAsset = async (sym, nextEnabled) => {
+    setPending(sym);
+    try {
+      const next = new Set(disabledList);
+      if (nextEnabled) next.delete(sym); else next.add(sym);
+      await saveSettings({ disabledAssets: Array.from(next) });
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const enabledCount = assets.filter(a => !disabledSet.has(a.symbol)).length;
+
   return (
-    <div className="bg-[#11161e] border border-white/5 rounded-xl p-0 overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead className="bg-[#0a0d12] text-white/50 text-xs uppercase">
-          <tr>
-            <th className="text-left p-3">Symbol</th>
-            <th className="text-left p-3">Display</th>
-            <th className="text-left p-3">Kind</th>
-            <th className="text-right p-3">Price</th>
-            <th className="text-right p-3">Payout</th>
-          </tr>
-        </thead>
-        <tbody>
-          {assets.map(a => (
-            <tr key={a.symbol} className="border-t border-white/5">
-              <td className="p-3 font-mono">{a.symbol}</td>
-              <td className="p-3 font-bold">{a.display}</td>
-              <td className="p-3">
-                <Badge className={a.kind === 'live' ? 'bg-[#E53935]/20 text-[#E53935]' : 'bg-[#8B5CF6]/20 text-[#00b97a]'}>{a.kind?.toUpperCase()}</Badge>
-              </td>
-              <td className="p-3 text-right font-mono">{a.price ? Number(a.price).toFixed(a.decimals) : '...'}</td>
-              <td className="p-3 text-right font-bold text-[#f0b90b]">{Math.round((a.payout || 0) * 100)}%</td>
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="text-xs text-white/50" data-testid="admin-markets-summary">
+          <span className="text-white font-bold">{enabledCount}</span> of {assets.length} markets enabled for users
+          {disabledList.length > 0 && (
+            <span className="text-white/40"> · {disabledList.length} disabled</span>
+          )}
+        </div>
+      </div>
+      <div className="bg-[#11161e] border border-white/5 rounded-xl p-0 overflow-x-auto">
+        <table className="w-full text-sm" data-testid="admin-markets-table">
+          <thead className="bg-[#0a0d12] text-white/50 text-xs uppercase">
+            <tr>
+              <th className="text-left p-3">Symbol</th>
+              <th className="text-left p-3">Display</th>
+              <th className="text-left p-3">Kind</th>
+              <th className="text-right p-3">Price</th>
+              <th className="text-right p-3">Payout</th>
+              <th className="text-right p-3">Status</th>
+              <th className="text-right p-3 pr-4">Visible to users</th>
             </tr>
+          </thead>
+          <tbody>
+            {assets.map(a => {
+              const isDisabled = disabledSet.has(a.symbol);
+              const isPending = pending === a.symbol;
+              return (
+                <tr key={a.symbol} className="border-t border-white/5" data-testid={`admin-market-row-${a.symbol}`}>
+                  <td className="p-3 font-mono">{a.symbol}</td>
+                  <td className="p-3 font-bold">{a.display}</td>
+                  <td className="p-3">
+                    <Badge className={a.kind === 'live' ? 'bg-[#E53935]/20 text-[#E53935]' : 'bg-[#8B5CF6]/20 text-[#00b97a]'}>{a.kind?.toUpperCase()}</Badge>
+                  </td>
+                  <td className="p-3 text-right font-mono">{a.price ? Number(a.price).toFixed(a.decimals) : '...'}</td>
+                  <td className="p-3 text-right font-bold text-[#f0b90b]">{Math.round((a.payout || 0) * 100)}%</td>
+                  <td className="p-3 text-right">
+                    {isDisabled ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[#E53935]/15 text-[#E53935]">
+                        <Lock className="w-3 h-3" /> Disabled
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[#8B5CF6]/15 text-[#00b97a]">
+                        <Unlock className="w-3 h-3" /> Live
+                      </span>
+                    )}
+                  </td>
+                  <td className="p-3 text-right pr-4">
+                    <div className="inline-flex items-center justify-end gap-2">
+                      {isPending && <Loader2 className="w-3.5 h-3.5 animate-spin text-white/40" />}
+                      <Switch
+                        checked={!isDisabled}
+                        disabled={isPending}
+                        onCheckedChange={(v) => toggleAsset(a.symbol, v)}
+                        data-testid={`admin-market-toggle-${a.symbol}`}
+                      />
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {assets.length === 0 && (
+              <tr><td colSpan={7} className="p-8 text-center text-white/40 text-xs">Loading markets…</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ==================== Payment Methods ==================== */
+function PaymentMethodsView({ settings, saveSettings }) {
+  const list = Array.isArray(settings?.paymentMethods) ? settings.paymentMethods : [];
+  const [editing, setEditing] = useState(null); // method object being edited, or null
+  const [busy, setBusy] = useState(false);
+
+  const blank = () => ({
+    id: '',
+    name: '',
+    identifier: '',
+    recipient: '',
+    instructions: '',
+    type: 'both',
+    enabled: true,
+  });
+
+  const persist = async (nextList) => {
+    setBusy(true);
+    try { await saveSettings({ paymentMethods: nextList }); }
+    finally { setBusy(false); }
+  };
+
+  const onSave = async (draft) => {
+    const next = [...list];
+    const idx = draft.id ? next.findIndex(m => m.id === draft.id) : -1;
+    if (idx >= 0) next[idx] = { ...next[idx], ...draft };
+    else next.push({ ...draft, id: `pm_${Math.random().toString(36).slice(2, 10)}` });
+    await persist(next);
+    setEditing(null);
+  };
+
+  const onDelete = async (id) => {
+    await persist(list.filter(m => m.id !== id));
+  };
+
+  const onToggle = async (id, enabled) => {
+    await persist(list.map(m => m.id === id ? { ...m, enabled } : m));
+  };
+
+  return (
+    <div className="space-y-4 max-w-[1100px]" data-testid="admin-payment-methods-view">
+      <div className="bg-[#11161e] border border-white/5 rounded-xl p-4 sm:p-5">
+        <div className="flex items-start justify-between gap-3 mb-1">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-[#22D3EE]/15 flex items-center justify-center">
+              <CreditCard className="w-5 h-5 text-[#22D3EE]" />
+            </div>
+            <div>
+              <div className="text-base font-bold">Payment Methods</div>
+              <div className="text-xs text-white/50">Channels users can deposit / withdraw through. Disabled methods are hidden from the user UI.</div>
+            </div>
+          </div>
+          <Button
+            onClick={() => setEditing(blank())}
+            disabled={busy}
+            className="bg-[#22D3EE] hover:bg-[#0891B2] text-white font-bold"
+            data-testid="admin-payment-add-btn"
+          >
+            <Plus className="w-4 h-4 mr-1" /> Add Method
+          </Button>
+        </div>
+      </div>
+
+      {list.length === 0 ? (
+        <div className="bg-[#11161e] border border-white/5 rounded-xl p-10 text-center" data-testid="admin-payment-empty">
+          <CreditCard className="w-10 h-10 mx-auto text-white/30 mb-2" />
+          <div className="text-sm font-bold">No payment methods configured yet</div>
+          <div className="text-xs text-white/50 mt-1 max-w-md mx-auto">
+            Until you add one, the deposit & withdrawal screens will keep showing the default Binance channel so users can still transact.
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="admin-payment-list">
+          {list.map(m => (
+            <PaymentMethodCard
+              key={m.id}
+              m={m}
+              busy={busy}
+              onEdit={() => setEditing(m)}
+              onDelete={() => onDelete(m.id)}
+              onToggle={(v) => onToggle(m.id, v)}
+            />
           ))}
-        </tbody>
-      </table>
+        </div>
+      )}
+
+      {editing && (
+        <PaymentMethodEditor
+          method={editing}
+          busy={busy}
+          onCancel={() => setEditing(null)}
+          onSave={onSave}
+        />
+      )}
+    </div>
+  );
+}
+
+function PaymentMethodCard({ m, busy, onEdit, onDelete, onToggle }) {
+  const typeLabel = { deposit: 'Deposit', withdrawal: 'Withdrawal', both: 'Deposit + Withdrawal' }[m.type || 'both'] || 'Deposit + Withdrawal';
+  return (
+    <div className="bg-[#11161e] border border-white/5 rounded-xl p-4 flex flex-col gap-3" data-testid={`admin-payment-card-${m.id}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="font-bold text-base truncate">{m.name}</div>
+            <Badge className={m.enabled ? 'bg-[#8B5CF6]/20 text-[#00b97a]' : 'bg-white/10 text-white/50'}>
+              {m.enabled ? 'ENABLED' : 'DISABLED'}
+            </Badge>
+            <Badge className="bg-[#22D3EE]/15 text-[#22D3EE]">{typeLabel}</Badge>
+          </div>
+          <div className="text-[10px] text-white/40 mt-1 font-mono">#{m.id}</div>
+        </div>
+        <Switch
+          checked={!!m.enabled}
+          disabled={busy}
+          onCheckedChange={onToggle}
+          data-testid={`admin-payment-toggle-${m.id}`}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Row label="Identifier" value={m.identifier} mono />
+        <Row label="Recipient" value={m.recipient} />
+        {m.instructions && <Row label="Instructions" value={m.instructions} small />}
+      </div>
+      <div className="flex justify-end gap-2 pt-1">
+        <Button size="sm" variant="outline" className="h-8 text-xs border-white/10" onClick={onEdit} disabled={busy} data-testid={`admin-payment-edit-${m.id}`}>
+          <Pencil className="w-3 h-3 mr-1" /> Edit
+        </Button>
+        <Button size="sm" className="h-8 text-xs bg-[#E53935] hover:bg-[#F44336]" onClick={onDelete} disabled={busy} data-testid={`admin-payment-delete-${m.id}`}>
+          <Trash2 className="w-3 h-3 mr-1" /> Delete
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Row({ label, value, mono, small }) {
+  return (
+    <div className="bg-[#0c1015] border border-white/5 rounded-md px-3 py-2">
+      <div className="text-[9px] uppercase tracking-wider text-white/40">{label}</div>
+      <div className={`${small ? 'text-[11px]' : 'text-xs'} ${mono ? 'font-mono' : ''} text-white/90 break-all whitespace-pre-wrap`}>{value || '—'}</div>
+    </div>
+  );
+}
+
+function PaymentMethodEditor({ method, busy, onCancel, onSave }) {
+  const [draft, setDraft] = useState({
+    id: method.id || '',
+    name: method.name || '',
+    identifier: method.identifier || '',
+    recipient: method.recipient || '',
+    instructions: method.instructions || '',
+    type: method.type || 'both',
+    enabled: method.enabled !== false,
+  });
+  const isNew = !method.id;
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (!draft.name.trim()) { toast.error('Display name is required'); return; }
+    onSave({
+      ...draft,
+      name: draft.name.trim(),
+      identifier: draft.identifier.trim(),
+      recipient: draft.recipient.trim(),
+      instructions: draft.instructions.trim(),
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-2 sm:p-4" onClick={onCancel} data-testid="admin-payment-editor">
+      <form
+        onSubmit={submit}
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#0a0d12] border border-white/10 rounded-xl w-full max-w-lg max-h-[92vh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-white/5 sticky top-0 bg-[#0a0d12] z-10">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#22D3EE]/15 flex items-center justify-center">
+              <CreditCard className="w-4 h-4 text-[#22D3EE]" />
+            </div>
+            <div>
+              <div className="text-base font-bold">{isNew ? 'Add Payment Method' : 'Edit Payment Method'}</div>
+              <div className="text-[10px] text-white/50">{isNew ? 'New deposit / withdrawal channel' : draft.name}</div>
+            </div>
+          </div>
+          <button type="button" onClick={onCancel} className="w-8 h-8 rounded-md hover:bg-white/5 flex items-center justify-center">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="p-4 sm:p-5 space-y-3">
+          <Field label="Display name" required>
+            <Input
+              value={draft.name}
+              onChange={(e) => setDraft(d => ({ ...d, name: e.target.value }))}
+              placeholder="e.g. Binance Pay, USDT TRC-20, Bank Transfer"
+              maxLength={80}
+              className="bg-[#11161e] border-white/10"
+              data-testid="admin-payment-input-name"
+            />
+          </Field>
+          <Field label="Identifier / Address" hint="Wallet address, Binance ID, IBAN, etc.">
+            <Input
+              value={draft.identifier}
+              onChange={(e) => setDraft(d => ({ ...d, identifier: e.target.value }))}
+              placeholder="1116347904"
+              maxLength={200}
+              className="bg-[#11161e] border-white/10 font-mono"
+              data-testid="admin-payment-input-identifier"
+            />
+          </Field>
+          <Field label="Recipient name" hint="Shown to users so they can verify before sending.">
+            <Input
+              value={draft.recipient}
+              onChange={(e) => setDraft(d => ({ ...d, recipient: e.target.value }))}
+              placeholder="NEOTRADE"
+              maxLength={120}
+              className="bg-[#11161e] border-white/10"
+              data-testid="admin-payment-input-recipient"
+            />
+          </Field>
+          <Field label="Instructions" hint="Optional. Free text shown to the user on the deposit / withdrawal screen.">
+            <textarea
+              value={draft.instructions}
+              onChange={(e) => setDraft(d => ({ ...d, instructions: e.target.value }))}
+              placeholder="e.g. Send only USDT on TRC-20. Funds typically credited within 30 minutes."
+              rows={3}
+              maxLength={1000}
+              className="w-full bg-[#11161e] border border-white/10 rounded-md p-2 text-sm text-white placeholder:text-white/30 focus:outline-none focus:border-[#22D3EE]/60"
+              data-testid="admin-payment-input-instructions"
+            />
+          </Field>
+          <Field label="Type">
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { v: 'both', l: 'Both' },
+                { v: 'deposit', l: 'Deposit only' },
+                { v: 'withdrawal', l: 'Withdrawal only' },
+              ].map(opt => (
+                <button
+                  type="button"
+                  key={opt.v}
+                  onClick={() => setDraft(d => ({ ...d, type: opt.v }))}
+                  data-testid={`admin-payment-type-${opt.v}`}
+                  className={`px-2 py-2 rounded-md text-xs font-bold border transition ${
+                    draft.type === opt.v
+                      ? 'border-[#22D3EE] bg-[#22D3EE]/10 text-white'
+                      : 'border-white/10 bg-[#11161e] text-white/60 hover:text-white'
+                  }`}
+                >
+                  {opt.l}
+                </button>
+              ))}
+            </div>
+          </Field>
+          <div className="flex items-center justify-between bg-[#0c1015] border border-white/5 rounded-md px-3 py-2.5">
+            <div>
+              <div className="text-sm font-bold">Enabled</div>
+              <div className="text-[10px] text-white/40">Users see this method only when enabled.</div>
+            </div>
+            <Switch
+              checked={!!draft.enabled}
+              onCheckedChange={(v) => setDraft(d => ({ ...d, enabled: v }))}
+              data-testid="admin-payment-input-enabled"
+            />
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 px-4 sm:px-5 py-3 border-t border-white/5 sticky bottom-0 bg-[#0a0d12]">
+          <Button type="button" variant="outline" className="border-white/10" onClick={onCancel}>Cancel</Button>
+          <Button type="submit" disabled={busy} className="bg-[#8B5CF6] hover:bg-[#7C3AED] font-bold" data-testid="admin-payment-save-btn">
+            {busy ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}
+            {isNew ? 'Add Method' : 'Save Changes'}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function Field({ label, hint, required, children }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <label className="text-[10px] uppercase tracking-wider text-white/50 font-bold">
+          {label}{required && <span className="text-[#E53935] ml-1">*</span>}
+        </label>
+      </div>
+      {children}
+      {hint && <div className="text-[10px] text-white/40 mt-1">{hint}</div>}
     </div>
   );
 }
