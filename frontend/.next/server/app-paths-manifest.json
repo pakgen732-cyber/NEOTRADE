@@ -1,6 +1,1 @@
-{
-  "/trade/page": "app/trade/page.js",
-  "/login/page": "app/login/page.js",
-  "/admin/page": "app/admin/page.js",
-  "/api/[[...path]]/route": "app/api/[[...path]]/route.js"
-}
+{}

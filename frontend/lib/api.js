@@ -60,7 +60,7 @@ async function request(path, opts = {}) {
 
 export const api = {
   login: (email, password) => request('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  signup: (email, password, name) => request('/auth/signup', { method: 'POST', body: JSON.stringify({ email, password, name }) }),
+  signup: (email, password, name, referralCode) => request('/auth/signup', { method: 'POST', body: JSON.stringify({ email, password, name, referralCode }) }),
   // two-step OTP signup
   signupRequest: (email, password, name) =>
     request('/auth/signup/request', { method: 'POST', body: JSON.stringify({ email, password, name }) }),
@@ -125,4 +125,25 @@ export const api = {
   adminListTickets: (status = 'all') => request(`/admin/support/tickets?status=${status}`),
   adminUnreadSupport: () => request('/admin/support/unread'),
   adminSetTicketStatus: (id, status) => request(`/admin/support/tickets/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+
+  // Network Compensation — user
+  networkMe: () => request('/network/me'),
+  networkLevels: () => request('/network/levels'),
+  networkTransactions: (type) => request(`/network/transactions${type ? `?type=${type}` : ''}`),
+  networkTeam: () => request('/network/team'),
+
+  // Network Compensation — admin
+  adminNetworkLevels: () => request('/admin/network/levels'),
+  adminCreateNetworkLevel: (body) => request('/admin/network/levels', { method: 'POST', body: JSON.stringify(body) }),
+  adminUpdateNetworkLevel: (id, body) => request(`/admin/network/levels/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  adminDeleteNetworkLevel: (id) => request(`/admin/network/levels/${id}`, { method: 'DELETE' }),
+  adminReorderNetworkLevels: (ids) => request('/admin/network/levels/reorder', { method: 'POST', body: JSON.stringify({ ids }) }),
+  adminNetworkMembers: (q = '') => request(`/admin/network/members${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  adminNetworkRecalc: (userId) => request('/admin/network/recalc', { method: 'POST', body: JSON.stringify({ userId }) }),
+  adminNetworkSalaryRun: (force = false) => request('/admin/network/salary/run', { method: 'POST', body: JSON.stringify({ force }) }),
+  adminSetSponsor: (userId, { sponsorId, sponsorCode }) => request(`/admin/network/sponsor/${userId}`, { method: 'POST', body: JSON.stringify({ sponsorId, sponsorCode }) }),
+  adminNetworkTransactions: (params = {}) => {
+    const q = new URLSearchParams(params).toString();
+    return request(`/admin/network/transactions${q ? `?${q}` : ''}`);
+  },
 };

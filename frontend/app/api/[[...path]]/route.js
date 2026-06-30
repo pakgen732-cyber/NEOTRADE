@@ -33,6 +33,17 @@ import {
   tplWithdrawalApproved,
   tplWithdrawalRejected,
 } from '@/lib/emailTemplates';
+import {
+  ensureReferralCode,
+  resolveSponsorByCode,
+  evaluateUserLevel,
+  evaluateUpline,
+  creditDirectCommissionOnDeposit,
+  startSalaryScheduler,
+  runMonthlySalaryCheck,
+  getUserNetworkSummary,
+  generateReferralCode,
+} from '@/lib/networkEngine';
 
 // Boot once
 async function bootstrap() {
@@ -42,6 +53,7 @@ async function bootstrap() {
     startEngine();
     startResolver();
     startLiveFeed();
+    startSalaryScheduler();
   }
 }
 
@@ -82,8 +94,14 @@ function publicUser(u) {
     role: u.role,
     demoBalance: u.demoBalance,
     liveBalance: u.liveBalance,
+    networkBalance: Number(u.networkBalance || 0),
     activeAccount: u.activeAccount,
-    prefs: u.prefs || {}
+    prefs: u.prefs || {},
+    referralCode: u.referralCode || null,
+    referredBy: u.referredBy || null,
+    currentLevel: u.currentLevel || 0,
+    currentLevelName: u.currentLevelName || null,
+    currentSalary: Number(u.currentSalary || 0),
   };
 }
 
@@ -129,7 +147,7 @@ async function handler(req, { params }) {
     // Step 1: request an OTP. Stores pending signup details under the email
     // (one pending signup per email at a time). Does NOT create the user.
     if (route === 'auth/signup/request' && method === 'POST') {
-      const { email, password, name } = await req.json();
+      const { email, password, name, referralCode } = await req.json();
       if (!email || !password) return json({ error: 'Email and password required' }, 400);
       if (String(password).length < 6) return json({ error: 'Password must be at least 6 characters' }, 400);
       const lower = email.toLowerCase().trim();
@@ -152,6 +170,7 @@ async function handler(req, { params }) {
             codeHash,
             attempts: 0,
             expiresAt,
+            referralCode: String(referralCode || '').trim().toUpperCase().slice(0, 16) || null,
             createdAt: new Date(),
           }
         },
@@ -197,13 +216,23 @@ async function handler(req, { params }) {
         role: 'user',
         demoBalance: 10000,
         liveBalance: 0,
+        networkBalance: 0,
         activeAccount: 'demo',
         emailVerified: true,
         emailVerifiedAt: new Date(),
         createdAt: new Date()
       };
+      // Resolve sponsor by referral code (if any)
+      const sponsorId = await resolveSponsorByCode(pending.referralCode);
+      if (sponsorId) u.referredBy = sponsorId;
+      // Auto-generate this user's own referral code
+      u.referralCode = generateReferralCode(u.id);
       await db.collection('users').insertOne(u);
       await db.collection('signup_otps').deleteOne({ email: lower });
+
+      // Re-evaluate sponsor & upline now that downline grew (even if no
+      // deposit yet — keeps direct-count metric fresh).
+      if (sponsorId) { evaluateUpline(u.id).catch(() => {}); }
 
       const token = signToken(u);
       const w = tplWelcome({ name: u.name });
@@ -214,11 +243,12 @@ async function handler(req, { params }) {
     // ----- LEGACY signup (kept for any external test / older client) -----
     // Now requires the OTP flow above. Returns 410 so callers update.
     if (route === 'auth/signup' && method === 'POST') {
-      const { email, password, name } = await req.json();
+      const { email, password, name, referralCode } = await req.json();
       if (!email || !password) return json({ error: 'Email and password required' }, 400);
       const lower = email.toLowerCase();
       const exists = await db.collection('users').findOne({ email: lower });
       if (exists) return json({ error: 'User already exists' }, 400);
+      const sponsorId = await resolveSponsorByCode(referralCode);
       const u = {
         id: uuidv4(),
         email: lower,
@@ -227,10 +257,14 @@ async function handler(req, { params }) {
         role: 'user',
         demoBalance: 10000,
         liveBalance: 0,
+        networkBalance: 0,
         activeAccount: 'demo',
+        referralCode: generateReferralCode(uuidv4()),
+        referredBy: sponsorId || undefined,
         createdAt: new Date()
       };
       await db.collection('users').insertOne(u);
+      if (sponsorId) { evaluateUpline(u.id).catch(() => {}); }
       const token = signToken(u);
       return json({ token, user: publicUser(u) });
     }
@@ -586,16 +620,20 @@ async function handler(req, { params }) {
     if (route === 'withdrawals' && method === 'POST') {
       const u = await requireUser(req);
       if (!u) return json({ error: 'Unauthorized' }, 401);
-      const { amount, method: payMethod, methodData } = await req.json();
+      const { amount, method: payMethod, methodData, source } = await req.json();
       const amt = Number(amount);
       if (!(amt > 0)) return json({ error: 'invalid amount' }, 400);
       if (!payMethod) return json({ error: 'method required' }, 400);
       const set = await db.collection('settings').findOne({ id: 'global' });
       const minWd = Number(set?.minWithdrawal || 10);
       if (amt < minWd) return json({ error: `Minimum withdrawal is $${minWd}` }, 400);
-      if ((u.liveBalance || 0) < amt) return json({ error: 'Insufficient live balance' }, 400);
+      // Source selector: 'trading' (default — liveBalance) or 'network' (networkBalance)
+      const src = source === 'network' ? 'network' : 'trading';
+      const balField = src === 'network' ? 'networkBalance' : 'liveBalance';
+      const have = Number(u[balField] || 0);
+      if (have < amt) return json({ error: `Insufficient ${src === 'network' ? 'network' : 'live'} balance` }, 400);
       // Escrow: deduct now, refund on reject
-      await db.collection('users').updateOne({ id: u.id }, { $inc: { liveBalance: -amt } });
+      await db.collection('users').updateOne({ id: u.id }, { $inc: { [balField]: -amt } });
       const wd = {
         id: uuidv4(),
         userId: u.id,
@@ -604,12 +642,28 @@ async function handler(req, { params }) {
         amount: amt,
         method: payMethod,
         methodData: methodData || {},
+        source: src,
         status: 'pending',
         createdAt: new Date(),
         adminNote: null,
         resolvedAt: null
       };
       await db.collection('withdrawal_requests').insertOne(wd);
+      // Mirror to network ledger so the user's network transaction history
+      // reflects pending payouts immediately.
+      if (src === 'network') {
+        await db.collection('network_transactions').insertOne({
+          id: uuidv4(),
+          userId: u.id,
+          type: 'withdrawal',
+          amount: -amt,
+          description: `Withdrawal request to ${payMethod}`,
+          reference: `WD-${wd.id.slice(0, 8).toUpperCase()}`,
+          refWithdrawalId: wd.id,
+          status: 'pending',
+          createdAt: new Date(),
+        });
+      }
       const fresh = await db.collection('users').findOne({ id: u.id });
       const _wr = tplWithdrawalRequested({
         name: u.name, amount: amt, method: payMethod,
@@ -705,6 +759,21 @@ async function handler(req, { params }) {
             type: ['deposit', 'withdrawal', 'both'].includes(m?.type) ? m.type : 'both',
             enabled: m?.enabled !== false,
           })).filter(m => m.name);
+        }
+        // --- Network compensation engine settings ---
+        if (body.network !== undefined && body.network && typeof body.network === 'object') {
+          const n = body.network;
+          const out = {};
+          if (n.salaryDay !== undefined) {
+            const d = parseInt(n.salaryDay); out.salaryDay = Number.isFinite(d) ? Math.max(1, Math.min(28, d)) : 5;
+          }
+          if (n.minPaidDepositThreshold !== undefined) out.minPaidDepositThreshold = Math.max(0, Number(n.minPaidDepositThreshold) || 0);
+          if (n.directCommissionEnabled !== undefined) out.directCommissionEnabled = !!n.directCommissionEnabled;
+          if (n.directCommissionPercent !== undefined) out.directCommissionPercent = Math.max(0, Math.min(100, Number(n.directCommissionPercent) || 0));
+          if (n.directCommissionMinDeposit !== undefined) out.directCommissionMinDeposit = Math.max(0, Number(n.directCommissionMinDeposit) || 0);
+          // Merge — never wipe other network fields
+          const cur = (await db.collection('settings').findOne({ id: 'global' }))?.network || {};
+          update.network = { ...cur, ...out };
         }
         update.updatedAt = new Date();
 
@@ -803,6 +872,15 @@ async function handler(req, { params }) {
         if (action === 'approve') {
           await db.collection('users').updateOne({ id: dep.userId }, { $inc: { liveBalance: dep.amount } });
           await db.collection('deposit_requests').updateOne({ id }, { $set: { status: 'approved', resolvedAt: new Date(), adminNote: body.note || null } });
+          // ── Network engine hook (fire-and-forget — never blocks the
+          //    deposit-approve flow even if compensation has bugs) ──
+          try {
+            const fresh = await db.collection('deposit_requests').findOne({ id });
+            await creditDirectCommissionOnDeposit(fresh);
+            await evaluateUpline(dep.userId);
+            // Also re-evaluate the depositor (in case they qualify too)
+            await evaluateUserLevel(dep.userId);
+          } catch (e) { /* compensation errors must not break deposits */ }
         } else if (action === 'reject') {
           await db.collection('deposit_requests').updateOne({ id }, { $set: { status: 'rejected', resolvedAt: new Date(), adminNote: body.note || null } });
         } else {
@@ -832,10 +910,23 @@ async function handler(req, { params }) {
         if (action === 'approve') {
           // Funds were already escrowed at request time; just mark approved
           await db.collection('withdrawal_requests').updateOne({ id }, { $set: { status: 'approved', resolvedAt: new Date(), adminNote: body.note || null } });
+          if (wd.source === 'network') {
+            await db.collection('network_transactions').updateMany(
+              { refWithdrawalId: wd.id, type: 'withdrawal' },
+              { $set: { status: 'completed' } }
+            );
+          }
         } else if (action === 'reject') {
-          // Refund the amount back to user's live balance
-          await db.collection('users').updateOne({ id: wd.userId }, { $inc: { liveBalance: wd.amount } });
+          // Refund the amount back to the source wallet
+          const balField = wd.source === 'network' ? 'networkBalance' : 'liveBalance';
+          await db.collection('users').updateOne({ id: wd.userId }, { $inc: { [balField]: wd.amount } });
           await db.collection('withdrawal_requests').updateOne({ id }, { $set: { status: 'rejected', resolvedAt: new Date(), adminNote: body.note || null } });
+          if (wd.source === 'network') {
+            await db.collection('network_transactions').updateMany(
+              { refWithdrawalId: wd.id, type: 'withdrawal' },
+              { $set: { status: 'rejected' } }
+            );
+          }
         } else {
           return json({ error: 'bad action' }, 400);
         }
@@ -1026,6 +1117,214 @@ async function handler(req, { params }) {
     }
 
     // ============ Public (auth-required) endpoints ============
+    // ============================================================
+    // ============== NETWORK COMPENSATION ENGINE  ===============
+    // ============================================================
+
+    // ---- USER endpoints ----
+
+    // Snapshot for the user's Network Compensation dashboard
+    if (route === 'network/me' && method === 'GET') {
+      const u = await requireUser(req);
+      if (!u) return json({ error: 'unauthorized' }, 401);
+      // Make sure the user has a referral code
+      await ensureReferralCode(u.id);
+      const summary = await getUserNetworkSummary(u.id);
+      return json({ summary });
+    }
+
+    // User's own network transactions
+    if (route === 'network/transactions' && method === 'GET') {
+      const u = await requireUser(req);
+      if (!u) return json({ error: 'unauthorized' }, 401);
+      const url = new URL(req.url);
+      const type = url.searchParams.get('type'); // optional filter
+      const q = { userId: u.id };
+      if (type) q.type = type;
+      const list = await db.collection('network_transactions')
+        .find(q).sort({ createdAt: -1 }).limit(500).toArray();
+      return json({ transactions: list });
+    }
+
+    // Public list of active levels (read-only, for the user dashboard)
+    if (route === 'network/levels' && method === 'GET') {
+      const u = await requireUser(req);
+      if (!u) return json({ error: 'unauthorized' }, 401);
+      const list = await db.collection('network_levels')
+        .find({ active: true }).sort({ levelNumber: 1, order: 1 }).toArray();
+      return json({ levels: list });
+    }
+
+    // User's own direct referrals (with paid/unpaid status)
+    if (route === 'network/team' && method === 'GET') {
+      const u = await requireUser(req);
+      if (!u) return json({ error: 'unauthorized' }, 401);
+      const s = await db.collection('settings').findOne({ id: 'global' }) || {};
+      const minThreshold = Number(s?.network?.minPaidDepositThreshold || 50);
+      const directs = await db.collection('users')
+        .find({ referredBy: u.id }, { projection: { passwordHash: 0 } })
+        .sort({ createdAt: -1 }).toArray();
+      const out = [];
+      for (const d of directs) {
+        const agg = await db.collection('deposit_requests').aggregate([
+          { $match: { userId: d.id, status: 'approved' } },
+          { $group: { _id: null, total: { $sum: '$amount' } } }
+        ]).toArray();
+        const totalDep = agg[0]?.total || 0;
+        out.push({
+          id: d.id,
+          name: d.name,
+          email: d.email,
+          joinedAt: d.createdAt,
+          totalDeposits: totalDep,
+          isPaid: totalDep >= minThreshold,
+          currentLevel: d.currentLevel || 0,
+        });
+      }
+      return json({ team: out, minPaidDepositThreshold: minThreshold });
+    }
+
+    // ---- ADMIN endpoints ----
+    if (segments[0] === 'admin' && segments[1] === 'network') {
+      const u = await requireUser(req);
+      if (!u || u.role !== 'admin') return json({ error: 'forbidden' }, 403);
+
+      // CRUD: levels
+      if (route === 'admin/network/levels' && method === 'GET') {
+        const list = await db.collection('network_levels')
+          .find({}).sort({ levelNumber: 1, order: 1 }).toArray();
+        return json({ levels: list });
+      }
+      if (route === 'admin/network/levels' && method === 'POST') {
+        const body = await req.json();
+        const lv = {
+          id: uuidv4(),
+          levelNumber: Math.max(1, parseInt(body.levelNumber) || 1),
+          name: String(body.name || '').trim().slice(0, 80) || `Level ${body.levelNumber || 1}`,
+          requiredPaidReferrals: Math.max(0, parseInt(body.requiredPaidReferrals) || 0),
+          requiredTeamBusiness: Math.max(0, Number(body.requiredTeamBusiness) || 0),
+          levelCommission: Math.max(0, Number(body.levelCommission) || 0),
+          monthlySalary: Math.max(0, Number(body.monthlySalary) || 0),
+          active: body.active !== false,
+          order: Math.max(0, parseInt(body.order) || 0),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        await db.collection('network_levels').insertOne(lv);
+        return json({ level: lv });
+      }
+      if (segments[3] && method === 'PUT') {
+        // /admin/network/levels/:id
+        const id = segments[3];
+        const body = await req.json();
+        const $set = { updatedAt: new Date() };
+        if (body.levelNumber !== undefined) $set.levelNumber = Math.max(1, parseInt(body.levelNumber) || 1);
+        if (body.name !== undefined) $set.name = String(body.name || '').trim().slice(0, 80);
+        if (body.requiredPaidReferrals !== undefined) $set.requiredPaidReferrals = Math.max(0, parseInt(body.requiredPaidReferrals) || 0);
+        if (body.requiredTeamBusiness !== undefined) $set.requiredTeamBusiness = Math.max(0, Number(body.requiredTeamBusiness) || 0);
+        if (body.levelCommission !== undefined) $set.levelCommission = Math.max(0, Number(body.levelCommission) || 0);
+        if (body.monthlySalary !== undefined) $set.monthlySalary = Math.max(0, Number(body.monthlySalary) || 0);
+        if (body.active !== undefined) $set.active = !!body.active;
+        if (body.order !== undefined) $set.order = Math.max(0, parseInt(body.order) || 0);
+        await db.collection('network_levels').updateOne({ id }, { $set });
+        const fresh = await db.collection('network_levels').findOne({ id });
+        return json({ level: fresh });
+      }
+      if (segments[3] && method === 'DELETE') {
+        const id = segments[3];
+        await db.collection('network_levels').deleteOne({ id });
+        return json({ ok: true });
+      }
+      if (route === 'admin/network/levels/reorder' && method === 'POST') {
+        const { ids } = await req.json();
+        if (!Array.isArray(ids)) return json({ error: 'ids required' }, 400);
+        let n = 0;
+        for (const id of ids) {
+          await db.collection('network_levels').updateOne({ id }, { $set: { order: n++, updatedAt: new Date() } });
+        }
+        return json({ ok: true });
+      }
+
+      // Members overview — paged list of users with their network metrics
+      if (route === 'admin/network/members' && method === 'GET') {
+        const url = new URL(req.url);
+        const q = url.searchParams.get('q') || '';
+        const filter = q ? {
+          $or: [
+            { email: { $regex: q, $options: 'i' } },
+            { name: { $regex: q, $options: 'i' } },
+            { referralCode: { $regex: q.toUpperCase(), $options: 'i' } },
+          ],
+        } : {};
+        const users = await db.collection('users')
+          .find(filter, { projection: { passwordHash: 0 } })
+          .sort({ networkBalance: -1, createdAt: -1 })
+          .limit(200)
+          .toArray();
+        return json({ members: users });
+      }
+
+      // Admin re-evaluate (single user or all)
+      if (route === 'admin/network/recalc' && method === 'POST') {
+        const body = await req.json().catch(() => ({}));
+        if (body.userId) {
+          await evaluateUserLevel(body.userId);
+          await evaluateUpline(body.userId);
+          return json({ ok: true, target: body.userId });
+        }
+        const users = await db.collection('users').find({}, { projection: { id: 1 } }).toArray();
+        for (const u2 of users) { await evaluateUserLevel(u2.id); }
+        return json({ ok: true, scanned: users.length });
+      }
+
+      // Admin trigger salary pay (force = ignore the day check)
+      if (route === 'admin/network/salary/run' && method === 'POST') {
+        const body = await req.json().catch(() => ({}));
+        const r = await runMonthlySalaryCheck(!!body.force);
+        return json({ ok: true, result: r });
+      }
+
+      // Admin: override / set sponsor
+      if (segments[2] === 'sponsor' && segments[3] && method === 'POST') {
+        const targetId = segments[3];
+        const body = await req.json();
+        let sponsorId = body.sponsorId || null;
+        if (!sponsorId && body.sponsorCode) {
+          sponsorId = await resolveSponsorByCode(body.sponsorCode);
+        }
+        // Prevent self-sponsor or cycle
+        if (sponsorId === targetId) return json({ error: 'Cannot sponsor self' }, 400);
+        if (sponsorId) {
+          // Walk up from sponsorId; reject if targetId appears
+          let cur = await db.collection('users').findOne({ id: sponsorId });
+          const seen = new Set();
+          while (cur?.referredBy && !seen.has(cur.referredBy)) {
+            if (cur.referredBy === targetId) return json({ error: 'Cycle detected' }, 400);
+            seen.add(cur.referredBy);
+            cur = await db.collection('users').findOne({ id: cur.referredBy });
+          }
+        }
+        await db.collection('users').updateOne({ id: targetId }, { $set: { referredBy: sponsorId || null } });
+        await evaluateUserLevel(targetId);
+        await evaluateUpline(targetId);
+        const fresh = await db.collection('users').findOne({ id: targetId }, { projection: { passwordHash: 0 } });
+        return json({ user: fresh });
+      }
+
+      // Admin: list of network transactions across all users (audit log)
+      if (route === 'admin/network/transactions' && method === 'GET') {
+        const url = new URL(req.url);
+        const userId = url.searchParams.get('userId');
+        const type = url.searchParams.get('type');
+        const q = {};
+        if (userId) q.userId = userId;
+        if (type) q.type = type;
+        const list = await db.collection('network_transactions')
+          .find(q).sort({ createdAt: -1 }).limit(500).toArray();
+        return json({ transactions: list });
+      }
+    }
+
     // Public subset of admin settings — min deposit/withdraw thresholds
     if (route === 'settings/public' && method === 'GET') {
       const u = await requireUser(req);

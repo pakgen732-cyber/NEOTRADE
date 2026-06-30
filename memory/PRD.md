@@ -87,3 +87,55 @@ Use the ORIGINAL NeoTrade frontend source files (not a recreation) for the publi
 - `lib/api.js` (`assetsAll`, `paymentMethods` helpers)
 
 Nothing else in the trading engine, OTC feed, candles, wallet, auth, admin dashboard, public website, or branding was changed.
+
+---
+
+## Network Compensation Engine (2026-06-30)
+
+A fully-modular MLM-style compensation layer added next to the trading engine. No trading code, OTC feed, candles, auth, or existing admin tabs were touched.
+
+### Architecture
+- **`lib/networkEngine.js`** (new, self-contained): referral-graph helpers, paid-referral + team-business evaluator, direct-commission credit, level-evaluator with idempotent `level_awards`, monthly salary scheduler (hourly tick, idempotent per `(userId, YYYY-MM)`), network-balance ledger writer, public read API.
+- **Collections** (new): `network_levels`, `network_transactions`, `level_awards`, `salary_payouts`. No schema migrations on existing collections.
+- **New user fields** (auto-populated lazily): `referralCode`, `referredBy`, `networkBalance`, `currentLevel`, `currentLevelId`, `currentLevelName`, `currentSalary`, `paidReferralsCount`, `teamBusiness`.
+- **Engine boots inside `bootstrap()`** alongside priceEngine / tradeResolver / liveFeed — `startSalaryScheduler()` runs the salary check every hour (idempotent), and the moment a deposit is approved it credits direct commission + walks the entire sponsor chain via `evaluateUpline`.
+
+### Confirmed business rules (per your spec)
+| Rule | Behaviour |
+|------|-----------|
+| Referral capture | URL `/signup?ref=CODE`, auto-generated code per user, admin override available |
+| Paid referral | Cumulative approved deposits ≥ `minPaidDepositThreshold` (default $50, admin-tunable) |
+| Team business | Sum of approved deposits across entire downline, **unlimited depth, cycle-safe** |
+| Direct commission | Admin-configurable % on each approved deposit, with min-deposit gate + enabled toggle |
+| Level award | Instant credit to `networkBalance` + audit row in `network_transactions`. Idempotent via `level_awards` (one row per `userId+levelId`) |
+| Monthly salary | Paid only on the admin-set `salaryDay` (default 5th). User receives only their **highest currently-qualified active level's salary**. Idempotent via `salary_payouts.id = salary-{userId}-{YYYY-MM}` |
+| Withdrawal wallet | Separate `networkBalance` field. Withdrawal modal now exposes a source selector (Trading Wallet vs Network Wallet). Escrow/refund respects the chosen source. |
+
+### Admin → Network Compensation (new tab between Payment Methods and Deposits)
+- **Levels**: CRUD + reorder (↑↓) + per-row Active toggle. Fields: levelNumber, name, requiredPaidReferrals, requiredTeamBusiness, levelCommission, monthlySalary, active.
+- **Settings**: salary day, min paid deposit threshold, direct commission (enabled / % / min deposit), "Run salary now" force trigger.
+- **Members**: searchable list of every user with their referral code, sponsor, paid-refs, team biz, current level, salary, network balance, per-row re-evaluate + override-sponsor.
+- **Audit Log**: filterable transaction ledger across all users.
+
+### User → `/network` (new route, linked from `/trade` sidebar + mobile menu)
+- **Overview**: 7 KPI cards (Current Level, Monthly Salary, Available Balance, Total Earned, Direct/Level/Salary breakdown), referral link card with copy buttons, Current Level qualified panel, Next Level progress bars (paid refs + team business), salary-day callout.
+- **Levels**: full configured ladder with achievement state per level (CURRENT / ACHIEVED / LOCKED) + real-time progress bars.
+- **My Team**: directs with isPaid / level / total deposits.
+- **Transactions**: full ledger of the 5 types (direct/level/salary/withdrawal/manual) with date, level, description, reference, color-coded amount.
+
+### Verified end-to-end via curl + screenshots
+1. Configure level L1 (2 refs, $200 biz → $50 + $25 monthly) and L2 (5 refs, $1000 biz → $150 + $75).
+2. Admin assigns master as sponsor of 3 referrals (`ref1/2/3@test.com`).
+3. Approve $200 deposit by ref1 → master gets $10 direct commission, paid refs = 1.
+4. Approve $300 deposit by ref2 → master gets $15 direct commission, **hits Level 1 → $50 level commission credited instantly**, currentLevel=1, currentSalary=$25.
+5. Force-run salary → $25 monthly salary credited (networkBalance = $100). Re-run → `skippedExisting=1` (idempotent).
+6. Master withdraws $30 from network wallet → escrowed (balance $70) + admin sees `source:network` + ledger row `withdrawal -30 status:pending`.
+7. Admin rejects → balance refunded to $100, ledger row flips to `status:rejected`.
+
+### Files touched (additive only)
+- **New**: `lib/networkEngine.js`, `app/network/page.js`, `components/AdminNetworkView.jsx`.
+- **Extended** (additive blocks): `app/api/[[...path]]/route.js` (signup hooks, deposit-approval hook, withdrawal `source` param, refund branch, ~10 new endpoints), `app/admin/page.js` (nav item + view router), `app/trade/page.js` (rail + mobile-menu link to `/network`), `components/NeotradeAuth.jsx` (signup passes referralCode), `components/WithdrawalModal.jsx` (source selector), `lib/api.js` (helpers for all new routes).
+
+### Seed credentials (unchanged)
+- Admin: `admin@neotrade.live / password`
+- User:  `masteruser@neotrade.live / password` (now also has referral code `QJNDXPF` + Level 1 Bronze)

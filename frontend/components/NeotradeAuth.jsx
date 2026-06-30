@@ -203,7 +203,7 @@ export default function NeotradeAuth({ initialMode = 'login' }) {
         toast.success(`Welcome back, ${r.user?.name || 'trader'}!`);
         router.push(r.user?.role === 'admin' ? '/admin' : '/trade');
       } else {
-        const r = await api.signup(formData.email, formData.password, formData.full_name);
+        const r = await api.signup(formData.email, formData.password, formData.full_name, referralCode || undefined);
         if (r?.token) { setToken(r.token); setStoredUser(r.user); }
         toast.success('Account created! Welcome to NEOTRADE!');
         router.push(r?.user?.role === 'admin' ? '/admin' : '/trade');

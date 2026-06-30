@@ -29,6 +29,7 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
   const [minAmount, setMinAmount] = useState(10);
   const [methods, setMethods] = useState([DEFAULT_METHOD]);
   const [selectedId, setSelectedId] = useState(DEFAULT_METHOD.id);
+  const [source, setSource] = useState('trading'); // 'trading' | 'network'
 
   // Pull global min withdrawal from public settings
   useEffect(() => {
@@ -50,12 +51,18 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
       setMethods([DEFAULT_METHOD]);
       setSelectedId(DEFAULT_METHOD.id);
     });
+    // Refresh user balances (incl. network) the moment the modal opens so
+    // the source switcher reflects fresh numbers.
+    api.me?.().then(r => { if (r?.user) onUserUpdate?.(r.user); }).catch(() => {});
   }, [open]);
 
   const selected = methods.find(m => m.id === selectedId) || methods[0] || DEFAULT_METHOD;
-  const liveBal = user?.liveBalance || 0;
+  const liveBal = Number(user?.liveBalance || 0);
+  const networkBal = Number(user?.networkBalance || 0);
+  const sourceBal = source === 'network' ? networkBal : liveBal;
+  const sourceLabel = source === 'network' ? 'Network Wallet' : 'Trading Wallet';
 
-  const reset = () => { setBinanceId(''); setRecipient(''); setAmount(''); setDone(false); };
+  const reset = () => { setBinanceId(''); setRecipient(''); setAmount(''); setDone(false); setSource('trading'); };
   const handleClose = () => { onClose(); reset(); };
 
   const submit = async () => {
@@ -63,17 +70,19 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
     if (!binanceId.trim() || binanceId.trim().length < 4) { toast.error('Account ID is required'); return; }
     if (!recipient.trim()) { toast.error('Recipient name is required'); return; }
     if (!(amt >= minAmount)) { toast.error(`Minimum withdrawal is $${minAmount}`); return; }
-    if (amt > liveBal) { toast.error(`Insufficient live balance (max $${liveBal.toFixed(2)})`); return; }
+    if (amt > sourceBal) { toast.error(`Insufficient ${sourceLabel.toLowerCase()} balance (max $${sourceBal.toFixed(2)})`); return; }
     setSubmitting(true);
     try {
       const r = await api.createWithdrawal({
         amount: amt,
+        source,
         method: (selected?.name || 'binance').toLowerCase(),
         methodData: {
           method_id: selected?.id,
           method_name: selected?.name,
           user_account_id: binanceId.trim(),
           recipient: recipient.trim(),
+          source,
         },
       });
       toast.success('Withdrawal request submitted — pending admin approval');
@@ -151,13 +160,28 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
               </div>
             )}
 
-            {/* Live balance summary */}
-            <div className="bg-gradient-to-br from-[#22D3EE]/10 to-transparent border border-[#22D3EE]/30 rounded-xl p-4 flex items-center justify-between">
-              <div>
-                <div className="text-[10px] uppercase tracking-wider text-white/50 font-bold">Available (Live)</div>
-                <div className="text-2xl font-extrabold text-white mt-0.5">${liveBal.toFixed(2)}</div>
-              </div>
-              <ShieldCheck className="w-7 h-7 text-[#22D3EE]" />
+            {/* Wallet source selector */}
+            <div className="grid grid-cols-2 gap-2" data-testid="withdraw-source-selector">
+              <button
+                type="button"
+                onClick={() => setSource('trading')}
+                data-testid="withdraw-source-trading"
+                className={`text-left rounded-xl border p-3 transition ${source === 'trading' ? 'border-[#22D3EE] bg-gradient-to-br from-[#22D3EE]/15 to-transparent' : 'border-white/10 bg-[#11161e] hover:border-white/30'}`}
+              >
+                <div className="text-[9px] uppercase tracking-wider text-white/50 font-bold">Trading Wallet</div>
+                <div className="text-lg font-extrabold mt-0.5">${liveBal.toFixed(2)}</div>
+                <div className="text-[10px] text-white/40">Trading P/L + deposits</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSource('network')}
+                data-testid="withdraw-source-network"
+                className={`text-left rounded-xl border p-3 transition ${source === 'network' ? 'border-[#8B5CF6] bg-gradient-to-br from-[#8B5CF6]/15 to-transparent' : 'border-white/10 bg-[#11161e] hover:border-white/30'}`}
+              >
+                <div className="text-[9px] uppercase tracking-wider text-white/50 font-bold">Network Wallet</div>
+                <div className="text-lg font-extrabold mt-0.5">${networkBal.toFixed(2)}</div>
+                <div className="text-[10px] text-white/40">Commissions + monthly salary</div>
+              </button>
             </div>
 
             {/* Account ID */}
@@ -209,10 +233,10 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
               </div>
               <div className="flex gap-1.5 mt-2 flex-wrap">
                 <button onClick={() => setAmount(String(minAmount))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">Min</button>
-                <button onClick={() => setAmount(String(Math.floor(liveBal * 0.25)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">25%</button>
-                <button onClick={() => setAmount(String(Math.floor(liveBal * 0.5)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">50%</button>
-                <button onClick={() => setAmount(String(Math.floor(liveBal * 0.75)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">75%</button>
-                <button onClick={() => setAmount(String(Math.floor(liveBal)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-[#00b97a] font-bold">Max</button>
+                <button onClick={() => setAmount(String(Math.floor(sourceBal * 0.25)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">25%</button>
+                <button onClick={() => setAmount(String(Math.floor(sourceBal * 0.5)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">50%</button>
+                <button onClick={() => setAmount(String(Math.floor(sourceBal * 0.75)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-white/70">75%</button>
+                <button onClick={() => setAmount(String(Math.floor(sourceBal)))} className="px-2 py-1.5 rounded-md bg-white/5 hover:bg-white/10 text-xs text-[#00b97a] font-bold">Max</button>
               </div>
             </div>
 
@@ -223,11 +247,11 @@ export default function WithdrawalModal({ open, onClose, user, onUserUpdate, onS
 
             <Button
               onClick={submit}
-              disabled={submitting || liveBal <= 0}
+              disabled={submitting || sourceBal <= 0}
               className="w-full h-11 bg-[#E53935] hover:bg-[#F44336] font-bold text-sm"
             >
               {submitting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : null}
-              {submitting ? 'Submitting…' : 'Submit Withdrawal Request'}
+              {submitting ? 'Submitting…' : `Withdraw from ${sourceLabel}`}
             </Button>
           </div>
         )}

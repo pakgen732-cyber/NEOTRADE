@@ -8,7 +8,7 @@ import {
   Bell, Plus, Minus, Clock, Activity, BarChart3, Settings, X, Check, Search,
   Globe, Zap, Wallet, ArrowDownToLine, MousePointer, Slash, Square, Eraser,
   Trash2, History as HistoryIcon, Sliders, Menu, Pencil, Trophy, Megaphone,
-  LifeBuoy, User as UserIcon
+  LifeBuoy, User as UserIcon, Network
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -480,6 +480,7 @@ export default function TradeTerminal() {
           <RailBtn icon={HistoryIcon} label="History" onClick={() => setHistoryOpen(true)} />
           <RailBtn icon={Wallet} label="Deposit" onClick={() => setDepositOpen(true)} />
           <RailBtn icon={ArrowDownToLine} label="Withdraw" onClick={() => setWithdrawOpen(true)} />
+          <RailBtn icon={Network} label="Network" onClick={() => router.push('/network')} />
           <RailBtn icon={UserIcon} label="My Account" onClick={() => router.push('/account')} />
           <div className="flex-1" />
           <RailBtn icon={LifeBuoy} label="Support" badge={supportUnread} onClick={() => router.push('/support')} />
@@ -780,6 +781,7 @@ export default function TradeTerminal() {
               { icon: Activity, label: 'Indicators', onClick: () => { setMobileMenuOpen(false); setIndicatorsOpen(true); } },
               { icon: HistoryIcon, label: 'Trade history', onClick: () => { setMobileMenuOpen(false); setHistoryOpen(true); } },
               { icon: ArrowDownToLine, label: 'Withdrawal', onClick: () => { setMobileMenuOpen(false); setWithdrawOpen(true); } },
+              { icon: Network, label: 'Network', onClick: () => { setMobileMenuOpen(false); router.push('/network'); } },
               { icon: LifeBuoy, label: 'Support', badge: supportUnread, onClick: () => { setMobileMenuOpen(false); router.push('/support'); } },
               { icon: Settings, label: 'Settings', onClick: () => { setMobileMenuOpen(false); setSettingsOpen(true); } },
             ].map((it, i) => (

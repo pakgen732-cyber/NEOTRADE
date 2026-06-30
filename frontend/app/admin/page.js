@@ -8,8 +8,9 @@ import {
   LayoutDashboard, Globe, Shield, ChevronDown, ChevronRight, Bell, Cpu,
   TrendingDown as Down, TrendingUp as Up, Power, Rocket, GaugeCircle,
   LifeBuoy, Send, ArrowLeft, Loader2, Lock, Unlock, Inbox, Clock,
-  CreditCard, Plus, Pencil, Trash2, Copy
+  CreditCard, Plus, Pencil, Trash2, Copy, Network
 } from 'lucide-react';
+import AdminNetworkView from '@/components/AdminNetworkView';
 import { Button } from '@/components/ui/button';
 import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
@@ -24,6 +25,7 @@ const NAV_ITEMS = [
   { id: 'users',     label: 'Users',     icon: Users },
   { id: 'markets',   label: 'Markets',   icon: Globe },
   { id: 'payments',  label: 'Payment Methods', icon: CreditCard },
+  { id: 'network',   label: 'Network Compensation', icon: Network },
   { id: 'deposits',  label: 'Deposits',  icon: Wallet },
   { id: 'withdrawals', label: 'Withdrawals', icon: ArrowDownToLine },
   { id: 'trades',    label: 'Trades',    icon: Activity },
@@ -252,6 +254,7 @@ export default function AdminPanel() {
           )}
           {view === 'markets' && <MarketsView settings={settings} saveSettings={saveSettings} />}
           {view === 'payments' && <PaymentMethodsView settings={settings} saveSettings={saveSettings} />}
+          {view === 'network' && <AdminNetworkView settings={settings} saveSettings={saveSettings} />}
           {view === 'announcements' && <AnnouncementsView />}
           {view === 'support' && <SupportView onRefreshCount={refresh} />}
         </div>
