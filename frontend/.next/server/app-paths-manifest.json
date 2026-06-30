@@ -1,5 +1,1 @@
-{
-  "/manifest.webmanifest/route": "app/manifest.webmanifest/route.js",
-  "/admin/page": "app/admin/page.js",
-  "/api/[[...path]]/route": "app/api/[[...path]]/route.js"
-}
+{}
